@@ -27,6 +27,10 @@ import (
 // maxLogLines caps in-memory activity log lines (drop oldest).
 const maxLogLines = 300
 
+// contentWrap is the window's MinSize wrapper, kept so the display-change refit
+// can lower its floor on small screens (Windows-only; set in NewMainWindow).
+var contentWrap *minSizeWrap
+
 // NewMainWindow builds the L2TP/IPsec split-tunnel main window.
 // It returns the window and a disconnectAndQuit closure that disconnects the
 // VPN (best-effort, 5 s timeout) then calls a.Quit().
@@ -37,7 +41,10 @@ func NewMainWindow(a fyne.App) (fyne.Window, func()) {
 	ctrl := newController()
 	ctrl.win = w
 	// Window has no SetMinSize in Fyne v2.8; enforce via content MinSize wrapper.
-	w.SetContent(newMinSizeWrap(ctrl.build(), fyne.NewSize(1000, 720)))
+	// Keep a handle: the display-change refit (display_watch_windows.go) lowers
+	// this floor when the screen gets too small for the default (1000x720).
+	contentWrap = newMinSizeWrap(ctrl.build(), fyne.NewSize(1000, 720))
+	w.SetContent(contentWrap)
 	// Centering is now performed synchronously at show time by ui.ShowCentered
 	// (called from main.go after NewMainWindow returns), which positions the
 	// window at the work-area center before the first frame is composited. This
@@ -1259,9 +1266,12 @@ func sanitizeUIErr(err error) string {
 
 // minSizeWrap enforces a minimum size on window content (Fyne Window has no SetMinSize).
 // It is a proper fyne.Widget so the canvas can obtain a renderer and render the subtree.
+// The enforced floor can be lowered at runtime (setFloor) when the display shrinks
+// so far that the default floor itself overflows the work area.
 type minSizeWrap struct {
 	widget.BaseWidget
 	inner fyne.CanvasObject
+	mu    sync.Mutex
 	min   fyne.Size
 }
 
@@ -1271,14 +1281,25 @@ func newMinSizeWrap(inner fyne.CanvasObject, min fyne.Size) *minSizeWrap {
 	return w
 }
 
+// setFloor replaces the enforced minimum size (called on the UI thread by the
+// display-change refit). The layout picks the new floor up on the next Resize.
+func (m *minSizeWrap) setFloor(min fyne.Size) {
+	m.mu.Lock()
+	m.min = min
+	m.mu.Unlock()
+}
+
 func (m *minSizeWrap) MinSize() fyne.Size {
 	base := m.inner.MinSize()
+	m.mu.Lock()
+	min := m.min
+	m.mu.Unlock()
 	w, h := base.Width, base.Height
-	if m.min.Width > w {
-		w = m.min.Width
+	if min.Width > w {
+		w = min.Width
 	}
-	if m.min.Height > h {
-		h = m.min.Height
+	if min.Height > h {
+		h = min.Height
 	}
 	return fyne.NewSize(w, h)
 }
